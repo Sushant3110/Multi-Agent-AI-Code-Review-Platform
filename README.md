@@ -1,6 +1,6 @@
-# CodeSage AI — Multi-Agent RAG Code Review Platform
+# Multi-Agent AI Code Review Platform
 
-CodeSage AI is an automated code review platform that analyzes source code across **9 programming and markup languages** (**Python, Java, JavaScript, TypeScript, C, C++, HTML, CSS, and SQL**). It identifies security vulnerabilities, correctness bugs, and maintainability issues, grounds findings in curated coding guidelines via **Retrieval-Augmented Generation (RAG)**, and displays side-by-side suggested fix diffs.
+It is an automated code review platform that analyzes source code across **9 programming and markup languages** (**Python, Java, JavaScript, TypeScript, C, C++, HTML, CSS, and SQL**). It identifies security vulnerabilities, correctness bugs, and maintainability issues, grounds findings in curated coding guidelines via **Retrieval-Augmented Generation (RAG)**, and displays side-by-side suggested fix diffs.
 
 ---
 
