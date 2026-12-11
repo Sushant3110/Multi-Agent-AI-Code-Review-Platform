@@ -98,6 +98,4 @@ docker compose up --build -d         # Frontend: http://localhost | API: http://
 
 ---
 
-## License
 
-MIT License
