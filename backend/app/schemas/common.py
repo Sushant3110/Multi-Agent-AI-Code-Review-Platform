@@ -79,3 +79,4 @@ class CapabilitiesResponse(BaseModel):
     rag_enabled: bool
     rag_document_count: int
     max_code_size_bytes: int
+    supported_review_modes: list[str] = Field(default_factory=lambda: ["single", "multi_agent"])

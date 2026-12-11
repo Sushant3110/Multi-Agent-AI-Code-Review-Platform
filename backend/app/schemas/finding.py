@@ -60,6 +60,14 @@ class FindingSource(StrEnum):
     bandit = "bandit"
 
 
+class AgentRole(StrEnum):
+    """Specialized AI reviewer agent role for multi-agent reviews."""
+
+    security = "security"
+    bug_detection = "bug_detection"
+    code_quality = "code_quality"
+
+
 class LineRange(BaseModel):
     """Inclusive 1-indexed line range within submitted code."""
 
@@ -123,6 +131,14 @@ class Finding(BaseModel):
         description="RAG citations grounding the finding. Empty for static-analysis findings.",
     )
     verification_status: VerificationStatus
+    agent: AgentRole | None = Field(
+        default=None,
+        description="Originating specialized reviewer agent in multi-agent mode.",
+    )
+    contributing_agents: list[AgentRole] = Field(
+        default_factory=list,
+        description="All specialized agents that independently identified this finding.",
+    )
 
     model_config = {
         "json_schema_extra": {

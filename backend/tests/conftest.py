@@ -47,10 +47,74 @@ def _test_settings() -> Settings:
 # ---------------------------------------------------------------------------
 
 
+class _FakeCursor:
+    """Minimal PyMongo-compatible cursor over an in-memory document list."""
+
+    def __init__(self, docs: list[dict]) -> None:
+        self._docs = list(docs)
+
+    def sort(self, field: str, direction: int = 1) -> _FakeCursor:
+        reverse = direction < 0
+        self._docs.sort(key=lambda d: str(d.get(field, "")), reverse=reverse)
+        return self
+
+    def skip(self, count: int) -> _FakeCursor:
+        self._docs = self._docs[count:]
+        return self
+
+    def limit(self, count: int) -> _FakeCursor:
+        if count > 0:
+            self._docs = self._docs[:count]
+        return self
+
+    def __iter__(self):
+        return iter(self._docs)
+
+
+class _FakeCollection:
+    """In-memory collection supporting ReviewRepository CRUD without network I/O."""
+
+    def __init__(self) -> None:
+        self._store: dict[str, dict] = {}
+
+    def create_index(self, *args, **kwargs) -> str:
+        return "submitted_at_-1"
+
+    def replace_one(self, filter_query: dict, doc: dict, upsert: bool = False):
+        key = str(filter_query.get("_id") or doc.get("_id"))
+        if key in self._store or upsert:
+            self._store[key] = dict(doc)
+        return MagicMock()
+
+    def find_one(self, filter_query: dict) -> dict | None:
+        key = str(filter_query.get("_id"))
+        doc = self._store.get(key)
+        return dict(doc) if doc is not None else None
+
+    def count_documents(self, filter_query: dict) -> int:
+        return len(self._store)
+
+    def find(self, filter_query: dict | None = None, projection: dict | None = None) -> _FakeCursor:
+        docs = [dict(d) for d in self._store.values()]
+        return _FakeCursor(docs)
+
+
+class _FakeDatabase:
+    """In-memory database mapping collection names to _FakeCollection."""
+
+    def __init__(self) -> None:
+        self._collections: dict[str, _FakeCollection] = {}
+
+    def __getitem__(self, name: str) -> _FakeCollection:
+        if name not in self._collections:
+            self._collections[name] = _FakeCollection()
+        return self._collections[name]
+
+
 def _make_fake_pymongo() -> types.ModuleType:
     """Fake pymongo that never opens a real TCP connection."""
     mod = types.ModuleType("pymongo")
-    mock_db = MagicMock()
+    mock_db = _FakeDatabase()
     mock_client = MagicMock()
     mock_client.admin.command.return_value = {"ok": 1}
     mock_client.__getitem__ = MagicMock(return_value=mock_db)

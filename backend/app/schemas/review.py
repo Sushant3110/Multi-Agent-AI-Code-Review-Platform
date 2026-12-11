@@ -9,12 +9,58 @@ from __future__ import annotations
 
 import hashlib
 from datetime import UTC, datetime
-from typing import Annotated, Literal
+from enum import StrEnum
+from typing import Annotated
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from app.schemas.common import FindingCounts
-from app.schemas.finding import SEVERITY_ORDER, Finding, Severity
+from app.schemas.finding import SEVERITY_ORDER, AgentRole, Finding, Severity
+
+
+class ReviewMode(StrEnum):
+    """Execution mode for code review requests."""
+
+    single = "single"
+    multi_agent = "multi_agent"
+
+
+class AgentExecutionStatus(StrEnum):
+    """Lifecycle status of an individual reviewer agent."""
+
+    pending = "pending"
+    running = "running"
+    completed = "completed"
+    failed = "failed"
+    timed_out = "timed_out"
+
+
+class AgentReviewResult(BaseModel):
+    """Independent execution outcome and findings from one specialized agent."""
+
+    agent: AgentRole
+    agent_name: str = Field(description="Human-readable reviewer name.")
+    description: str = Field(description="Short summary of this agent's review responsibility.")
+    status: AgentExecutionStatus
+    summary: str = Field(default="")
+    findings: list[Finding] = Field(default_factory=list)
+    finding_count: int = Field(default=0, ge=0)
+    rag_context_retrieved: bool = Field(default=False)
+    error_message: str | None = Field(
+        default=None,
+        description="Sanitized user-facing error message if the agent failed or timed out.",
+    )
+    error_code: str | None = Field(
+        default=None,
+        description="Machine-readable failure code if the agent failed or timed out.",
+    )
+    duration_ms: int | None = Field(default=None, ge=0)
+
+    @model_validator(mode="after")
+    def sync_finding_count(self) -> AgentReviewResult:
+        """Keep finding_count synchronized with findings."""
+        self.finding_count = len(self.findings)
+        return self
 
 
 class ReviewRequest(BaseModel):
@@ -34,6 +80,10 @@ class ReviewRequest(BaseModel):
         default=None,
         max_length=500,
         description="Optional user-provided description passed to the LLM prompt.",
+    )
+    review_mode: ReviewMode = Field(
+        default=ReviewMode.single,
+        description="Review mode: 'single' (standard reviewer) or 'multi_agent' (three independent reviewers).",
     )
 
     @field_validator("language")
@@ -68,6 +118,8 @@ class ReviewSummary(BaseModel):
     )
     finding_counts: FindingCounts
     language: str
+    review_mode: ReviewMode = Field(default=ReviewMode.single)
+    agent_statuses: dict[str, AgentExecutionStatus] = Field(default_factory=dict)
 
 
 class ReviewResponse(BaseModel):
@@ -77,11 +129,25 @@ class ReviewResponse(BaseModel):
     submitted_at: datetime = Field(description="UTC timestamp of submission.")
     code_hash: str = Field(description="SHA-256 hex digest of the submitted code.")
     language: str
+    review_mode: ReviewMode = Field(default=ReviewMode.single)
     summary: str = Field(
         default="",
         description="One-paragraph LLM summary. Empty if LLM was unavailable.",
     )
     findings: list[Finding] = Field(default_factory=list)
+    agent_results: list[AgentReviewResult] = Field(
+        default_factory=list,
+        description="Per-agent execution results (populated for multi_agent reviews).",
+    )
+    partial_failure: bool = Field(
+        default=False,
+        description="True when at least one agent failed/timed out while at least one succeeded.",
+    )
+    deduplicated_count: int = Field(
+        default=0,
+        ge=0,
+        description="Count of duplicate findings merged during multi-agent aggregation.",
+    )
     static_analysis_ran: bool = Field(
         default=False,
         description="True if Ruff and Bandit were executed successfully.",
@@ -117,12 +183,17 @@ class ReviewResponse(BaseModel):
 
     def to_summary(self, code_snippet: str) -> ReviewSummary:
         """Build a ReviewSummary from this response (for history listing)."""
+        agent_statuses = {
+            r.agent.value: r.status for r in self.agent_results
+        }
         return ReviewSummary(
             id=self.id,
             submitted_at=self.submitted_at,
             code_snippet=code_snippet[:500],
             finding_counts=self.finding_counts,
             language=self.language,
+            review_mode=self.review_mode,
+            agent_statuses=agent_statuses,
         )
 
     @staticmethod

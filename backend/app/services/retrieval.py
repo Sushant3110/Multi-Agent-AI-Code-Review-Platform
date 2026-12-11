@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 from typing import TYPE_CHECKING, Any, cast
 
 os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")
@@ -16,12 +17,27 @@ os.environ.setdefault("HF_HUB_OFFLINE", "1")
 
 from app.config import Settings, get_settings
 from app.rag.ingest import get_chroma_client, get_embedding_function
-from app.schemas.finding import Citation
+from app.schemas.finding import AgentRole, Citation
 
 if TYPE_CHECKING:
     import chromadb
 
 logger = logging.getLogger(__name__)
+
+AGENT_RETRIEVAL_HINTS: dict[AgentRole, str] = {
+    AgentRole.security: (
+        "security vulnerabilities OWASP SQL injection command injection hardcoded credentials "
+        "secrets authentication authorization unsafe APIs input sanitization XSS"
+    ),
+    AgentRole.bug_detection: (
+        "defensive programming correctness edge cases null None handling boundary conditions "
+        "exception handling control flow mutable defaults resource leaks"
+    ),
+    AgentRole.code_quality: (
+        "PEP 8 naming conventions readability maintainability code complexity duplicated logic "
+        "separation of responsibilities code organization style guidelines"
+    ),
+}
 
 
 class RetrievalService:
@@ -31,6 +47,7 @@ class RetrievalService:
         self._settings = settings or get_settings()
         self._client: chromadb.ClientAPI | None = None
         self._collection: chromadb.Collection | None = None
+        self._init_lock = threading.Lock()
 
     def _get_collection(self) -> chromadb.Collection | None:
         """Lazily initialize and return the ChromaDB collection.
@@ -43,18 +60,22 @@ class RetrievalService:
         if self._collection is not None:
             return self._collection
 
-        try:
-            self._client = get_chroma_client(self._settings.chroma_persist_dir)
-            emb_fn = get_embedding_function(self._settings.embedding_model)
-            self._collection = self._client.get_or_create_collection(
-                name=self._settings.chroma_collection_name,
-                embedding_function=emb_fn,
-                metadata={"hnsw:space": "cosine"},
-            )
-            return self._collection
-        except Exception as exc:
-            logger.warning("Failed to initialize ChromaDB collection: %s", exc)
-            return None
+        with self._init_lock:
+            if self._collection is not None:
+                return self._collection
+
+            try:
+                self._client = get_chroma_client(self._settings.chroma_persist_dir)
+                emb_fn = get_embedding_function(self._settings.embedding_model)
+                self._collection = self._client.get_or_create_collection(
+                    name=self._settings.chroma_collection_name,
+                    embedding_function=emb_fn,
+                    metadata={"hnsw:space": "cosine"},
+                )
+                return self._collection
+            except Exception as exc:
+                logger.warning("Failed to initialize ChromaDB collection: %s", exc)
+                return None
 
     def count(self) -> int:
         """Return the total number of indexed guideline chunks."""
@@ -166,6 +187,35 @@ class RetrievalService:
         except Exception as exc:
             logger.warning("RAG retrieval query failed gracefully: %s", exc)
             return []
+
+    def query_for_agent(
+        self,
+        code: str,
+        agent_role: AgentRole,
+        language: str | None = None,
+        context: str | None = None,
+        n_results: int | None = None,
+    ) -> list[Citation]:
+        """Retrieve role-tailored guideline citations for a specialized reviewer agent.
+
+        Uses the existing ChromaDB collection and embedding model without duplicating storage.
+        """
+        if not self._settings.rag_enabled:
+            return []
+
+        role_hint = AGENT_RETRIEVAL_HINTS.get(agent_role, "")
+        code_excerpt = code.strip()[:900]
+        context_excerpt = (context or "").strip()[:300]
+        query_parts = [p for p in (role_hint, context_excerpt, code_excerpt) if p]
+        if not query_parts:
+            return []
+
+        combined_query = "\n".join(query_parts)
+        return self.query(
+            query_text=combined_query,
+            n_results=n_results,
+            language=language,
+        )
 
 
 _retrieval_service_instance: RetrievalService | None = None

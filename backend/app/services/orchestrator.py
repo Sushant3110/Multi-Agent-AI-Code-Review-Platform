@@ -8,20 +8,21 @@ and compiles the structured ReviewResponse conforming to the API contract.
 from __future__ import annotations
 
 import logging
-import re
 import uuid
 
 from app.config import Settings, get_settings
-from app.schemas.finding import SEVERITY_ORDER, Category, Citation, Finding
-from app.schemas.review import ReviewRequest, ReviewResponse
+from app.schemas.finding import SEVERITY_ORDER, Citation, Finding
+from app.schemas.review import ReviewMode, ReviewRequest, ReviewResponse
+from app.services.citation_grounding import ground_findings_with_citations
 from app.services.llm_provider import GeminiProvider
+from app.services.multi_agent_orchestrator import MultiAgentReviewOrchestrator
 from app.services.retrieval import RetrievalService, get_retrieval_service
 
 logger = logging.getLogger(__name__)
 
 
 class ReviewOrchestrator:
-    """Orchestrates code review execution across review components."""
+    """Orchestrates code review execution across single and multi-agent review components."""
 
     def __init__(
         self,
@@ -32,6 +33,15 @@ class ReviewOrchestrator:
         self.settings = settings or get_settings()
         self.llm_provider = llm_provider or GeminiProvider(settings=self.settings)
         self.retrieval_service = retrieval_service or get_retrieval_service()
+
+    async def run_multi_agent_review(self, request: ReviewRequest) -> ReviewResponse:
+        """Execute a concurrent three-agent review using shared provider and retrieval services."""
+        multi_orchestrator = MultiAgentReviewOrchestrator(
+            settings=self.settings,
+            llm_provider=self.llm_provider,
+            retrieval_service=self.retrieval_service,
+        )
+        return await multi_orchestrator.run_review(request)
 
     def run_review(self, request: ReviewRequest) -> ReviewResponse:
         """Execute a review run for submitted code.
@@ -87,6 +97,7 @@ class ReviewOrchestrator:
             submitted_at=submitted_at,
             code_hash=code_hash,
             language=request.language,
+            review_mode=ReviewMode.single,
             summary=summary,
             findings=sorted_findings,
             static_analysis_ran=False,
@@ -106,68 +117,5 @@ class ReviewOrchestrator:
         findings: list[Finding],
         citations: list[Citation],
     ) -> None:
-        """Ground findings with actual retrieved citations based on relevance.
-
-        Never fabricates citations or URLs. Only attaches citations that were
-        actually retrieved from the vector store.
-        """
-        for finding in findings:
-            matched_citations: list[Citation] = []
-            finding_text = f"{finding.title} {finding.explanation} {finding.evidence or ''}".lower()
-
-            for cit in citations:
-                cit_text = f"{cit.document_title} {cit.section or ''} {cit.chunk_text}".lower()
-
-                # Check keyword or category alignment
-                is_match = (
-                    (
-                        finding.category == Category.security
-                        and any(
-                            k in cit_text
-                            for k in [
-                                "security", "injection", "owasp", "sql", "command", "pickle", "secret",
-                                "traversal", "xss", "buffer", "overflow", "memory", "leak", "pointer",
-                                "sanitize", "sanitization", "parameterized", "deserialization", "cwe"
-                            ]
-                        )
-                    )
-                    or (
-                        finding.category == Category.style
-                        and any(
-                            k in cit_text
-                            for k in ["pep 8", "pep8", "style", "naming", "indent", "import", "line length", "convention", "formatting", "specificity"]
-                        )
-                    )
-                    or (
-                        finding.category in (Category.correctness, Category.maintainability)
-                        and any(
-                            k in cit_text
-                            for k in [
-                                "defensive", "mutable", "resource", "exception", "with statement", "lock",
-                                "precondition", "null", "raii", "thread", "concurrency", "bounds", "cleanup"
-                            ]
-                        )
-                    )
-                )
-
-                if not is_match:
-                    # Token overlap check
-                    words = set(re.findall(r"\b[a-z]{4,}\b", finding_text))
-                    cit_words = set(re.findall(r"\b[a-z]{4,}\b", cit_text))
-                    overlap = len(words & cit_words)
-                    if overlap >= 3:
-                        is_match = True
-
-                if is_match and cit not in matched_citations:
-                    matched_citations.append(cit)
-                    if len(matched_citations) >= 2:
-                        break
-
-            # If no direct keyword match, but we have high-relevance citations,
-            # attach the top citation if category generally matches
-            if not matched_citations and citations:
-                top_cit = citations[0]
-                if top_cit.relevance_score >= 0.5:
-                    matched_citations.append(top_cit)
-
-            finding.citations = matched_citations
+        """Ground findings with actual retrieved citations based on relevance."""
+        ground_findings_with_citations(findings, citations)

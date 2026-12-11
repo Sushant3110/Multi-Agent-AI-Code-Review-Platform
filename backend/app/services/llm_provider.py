@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 import time
 import uuid
 from typing import Any
@@ -19,6 +20,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from app.config import Settings, get_settings
 from app.schemas.finding import (
+    AgentRole,
     Category,
     Citation,
     Finding,
@@ -121,20 +123,25 @@ LANGUAGE_SPECIFIC_FOCUS: dict[str, str] = {
 }
 
 
+def format_language_label(language: str) -> str:
+    """Return a clean human-readable display name for a supported language."""
+    lang_normalized = language.strip().lower()
+    if lang_normalized == "cpp":
+        return "C++"
+    if lang_normalized in ("sql", "html", "css"):
+        return lang_normalized.upper()
+    if lang_normalized == "javascript":
+        return "JavaScript"
+    if lang_normalized == "typescript":
+        return "TypeScript"
+    return lang_normalized.capitalize()
+
+
 def build_system_instruction(language: str = "python") -> str:
     """Generate dynamic, language-tailored system instructions with defensive injection boundaries."""
     lang_normalized = language.strip().lower()
     focus = LANGUAGE_SPECIFIC_FOCUS.get(lang_normalized, f"Standard {language} practices and OWASP guidelines.")
-    if lang_normalized == "cpp":
-        lang_name = "C++"
-    elif lang_normalized in ("sql", "html", "css"):
-        lang_name = lang_normalized.upper()
-    elif lang_normalized == "javascript":
-        lang_name = "JavaScript"
-    elif lang_normalized == "typescript":
-        lang_name = "TypeScript"
-    else:
-        lang_name = lang_normalized.capitalize()
+    lang_name = format_language_label(language)
 
     return f"""\
 You are CodeSage AI, a senior automated code review assistant.
@@ -195,6 +202,8 @@ class GeminiProvider:
 
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
+        self._config_lock = threading.Lock()
+        self._configured_api_key: str | None = None
 
     def _sanitize_error_message(self, message: str) -> str:
         """Strip any potential API key or secret values from error messages."""
@@ -240,17 +249,7 @@ class GeminiProvider:
                 f"</approved_coding_guidelines>\n"
             )
 
-        lang_clean = language.strip().lower()
-        if lang_clean == "cpp":
-            lang_label = "C++"
-        elif lang_clean in ("sql", "html", "css"):
-            lang_label = lang_clean.upper()
-        elif lang_clean == "javascript":
-            lang_label = "JavaScript"
-        elif lang_clean == "typescript":
-            lang_label = "TypeScript"
-        else:
-            lang_label = lang_clean.capitalize()
+        lang_label = format_language_label(language)
 
         return (
             f"Review the following {lang_label} code according to your instructions.{context_part}{guidelines_part}\n"
@@ -271,26 +270,68 @@ class GeminiProvider:
         Returns (summary, findings).
         Raises LLMProviderError subclasses on failure.
         """
+        return self.review_with_system_instruction(
+            code=code,
+            system_instruction=build_system_instruction(language),
+            context=context,
+            citations=citations,
+            language=language,
+        )
+
+    def review_with_system_instruction(
+        self,
+        *,
+        code: str,
+        system_instruction: str,
+        context: str | None = None,
+        citations: list[Citation] | None = None,
+        language: str = "python",
+        agent_role: AgentRole | None = None,
+        allowed_categories: frozenset[Category] | None = None,
+        timeout_seconds: float | None = None,
+    ) -> tuple[str, list[Finding]]:
+        """Execute a Gemini review call with an explicit role-specific system instruction.
+
+        Reuses the provider's configured model, retries, timeout, and secret redaction.
+        """
         if not self.settings.has_gemini_key():
             raise LLMConfigurationError(
                 "Gemini API key is not configured. Please set GEMINI_API_KEY in backend/.env"
             )
 
         prompt = self._build_prompt(code, context, citations, language=language)
-        raw_text = self._call_gemini_with_retries(prompt, language=language)
-        return self._parse_and_validate(raw_text)
+        raw_text = self._call_gemini_with_retries(
+            prompt,
+            language=language,
+            system_instruction=system_instruction,
+            timeout_seconds=timeout_seconds,
+        )
+        return self._parse_and_validate(
+            raw_text,
+            agent_role=agent_role,
+            allowed_categories=allowed_categories,
+        )
 
-    def _call_gemini_with_retries(self, prompt: str, language: str = "python") -> str:
+    def _call_gemini_with_retries(
+        self,
+        prompt: str,
+        language: str = "python",
+        system_instruction: str | None = None,
+        timeout_seconds: float | None = None,
+    ) -> str:
         """Execute Gemini API call with bounded retries and timeout protection."""
         import google.api_core.exceptions as g_exceptions
         import google.generativeai as genai
 
-        genai.configure(api_key=self.settings.gemini_api_key)
+        with self._config_lock:
+            if self._configured_api_key != self.settings.gemini_api_key:
+                genai.configure(api_key=self.settings.gemini_api_key)
+                self._configured_api_key = self.settings.gemini_api_key
 
-        system_instruction = build_system_instruction(language)
+        effective_instruction = system_instruction or build_system_instruction(language)
         model = genai.GenerativeModel(
             model_name=self.settings.gemini_model,
-            system_instruction=system_instruction,
+            system_instruction=effective_instruction,
             generation_config={
                 "response_mime_type": "application/json",
                 "temperature": 0.2,
@@ -298,7 +339,9 @@ class GeminiProvider:
         )
 
         max_retries = self.settings.gemini_max_retries
-        timeout_seconds = float(self.settings.gemini_timeout_seconds)
+        effective_timeout = float(
+            timeout_seconds if timeout_seconds is not None else self.settings.gemini_timeout_seconds
+        )
 
         last_error: Exception | None = None
 
@@ -309,19 +352,22 @@ class GeminiProvider:
                     self.settings.gemini_model,
                     attempt + 1,
                     max_retries + 1,
-                    timeout_seconds,
+                    effective_timeout,
                 )
 
                 # Execute with timeout parameter where supported
                 response = model.generate_content(
                     prompt,
-                    request_options={"timeout": timeout_seconds},
+                    request_options={"timeout": effective_timeout},
                 )
 
                 if not response or not response.text:
                     raise LLMResponseValidationError("Gemini returned an empty response.")
 
                 return response.text
+
+            except LLMProviderError:
+                raise
 
             except g_exceptions.ResourceExhausted as exc:
                 # Quota / rate limit errors (HTTP 429) must NOT be retried (fail fast)
@@ -373,11 +419,11 @@ class GeminiProvider:
                     self.settings.gemini_model,
                     attempt + 1,
                     max_retries + 1,
-                    timeout_seconds,
+                    effective_timeout,
                     sanitized,
                 )
                 last_error = LLMTimeoutError(
-                    f"Gemini API request timed out after {timeout_seconds} seconds."
+                    f"Gemini API request timed out after {effective_timeout} seconds."
                 )
                 if attempt < max_retries:
                     time.sleep(1.0)
@@ -426,7 +472,12 @@ class GeminiProvider:
             raise last_error
         raise LLMProviderError("Failed to obtain response from Gemini API.")
 
-    def _parse_and_validate(self, raw_text: str) -> tuple[str, list[Finding]]:
+    def _parse_and_validate(
+        self,
+        raw_text: str,
+        agent_role: AgentRole | None = None,
+        allowed_categories: frozenset[Category] | None = None,
+    ) -> tuple[str, list[Finding]]:
         """Parse raw response text, validate through Pydantic, and convert to Finding models."""
         cleaned = self._clean_json_text(raw_text)
 
@@ -449,6 +500,15 @@ class GeminiProvider:
 
         findings: list[Finding] = []
         for raw_finding in raw_output.findings:
+            if allowed_categories is not None and raw_finding.category not in allowed_categories:
+                logger.warning(
+                    "Rejecting finding '%s' with out-of-scope category '%s' for agent '%s'.",
+                    raw_finding.title,
+                    raw_finding.category.value,
+                    agent_role.value if agent_role else "single",
+                )
+                continue
+
             # Safe line range conversion (ensure start <= end)
             line_range: LineRange | None = None
             if raw_finding.line_range:
@@ -478,8 +538,10 @@ class GeminiProvider:
                 evidence=raw_finding.evidence,
                 line_range=line_range,
                 patch=patch,
-                citations=[],  # RAG is added in Phase 4
+                citations=[],
                 verification_status=VerificationStatus.unverified,
+                agent=agent_role,
+                contributing_agents=[agent_role] if agent_role else [],
             )
             findings.append(finding)
 

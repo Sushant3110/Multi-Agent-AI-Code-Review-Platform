@@ -1,48 +1,65 @@
 # CodeSage AI — Architecture
 
-_Last updated: Phase 0 (2026-10-30)_
+_Last updated: Multi-Agent Upgrade (2026-12-12)_
 
 ---
 
 ## 1. High-Level Overview
 
 ```
-┌─────────────────────────────────────────────────────────────────────┐
-│  Browser (React + TypeScript + Vite)                                │
-│  Landing Page │ Review Workspace │ Review History │ Review Detail   │
-└────────────────────────┬────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────┐
+│  Browser (React 18 + TypeScript + Vite)                              │
+│  Landing Page │ Workspace (Single / Multi-Agent) │ History │ Detail  │
+└────────────────────────┬─────────────────────────────────────────────┘
                          │ HTTP/JSON  (CORS-restricted)
                          ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│  FastAPI Application  (Python 3.11+)                                │
-│                                                                     │
-│  ┌──────────┐  ┌──────────────────┐  ┌──────────────────────────┐  │
-│  │ API Layer│  │ Review           │  │ Config / Env             │  │
-│  │ (routers)│→ │ Orchestrator     │  │ (pydantic-settings)      │  │
-│  └──────────┘  └────────┬─────────┘  └──────────────────────────┘  │
-│                         │                                           │
-│          ┌──────────────┼──────────────────┐                       │
-│          ▼              ▼                  ▼                       │
-│  ┌──────────────┐ ┌──────────────┐ ┌──────────────┐               │
-│  │ LLM Provider │ │ Static Anal. │ │ Retrieval    │               │
-│  │ (Gemini)     │ │ (Ruff+Bandit)│ │ Service      │               │
-│  └──────────────┘ └──────────────┘ └──────┬───────┘               │
-│                                           │                        │
-│                                    ┌──────▼───────┐               │
-│                                    │  ChromaDB    │               │
-│                                    │  (persistent)│               │
-│                                    └──────────────┘               │
-│                                                                     │
-│  ┌──────────────────────────────────────────────────────────────┐  │
-│  │  Persistence Layer (PyMongo → MongoDB)                       │  │
-│  └──────────────────────────────────────────────────────────────┘  │
-└─────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────┐
+│  FastAPI Application  (Python 3.11+)                                 │
+│                                                                      │
+│  ┌──────────┐  ┌──────────────────┐  ┌────────────────────────────┐  │
+│  │ API Layer│─▶│ ReviewOrchestrator│◀─│ Pydantic Config & Schemas  │  │
+│  │ (routers)│  └────────┬─────────┘  └────────────────────────────┘  │
+│  └──────────┘           │                                            │
+│           ┌─────────────┴──────────────────────┐                     │
+│           │ review_mode == "single"            │ review_mode ==      │
+│           ▼                                    │ "multi_agent"       │
+│  ┌─────────────────┐                           ▼                     │
+│  │ Single Reviewer │             ┌──────────────────────────────┐    │
+│  │ Flow            │             │ MultiAgentReviewOrchestrator │    │
+│  └────────┬────────┘             └───────┬──────┬───────┬───────┘    │
+│           │                              │      │       │ (asyncio   │
+│           │               ┌──────────────┘      │       └──────────┐ │
+│           │               ▼                     ▼                  ▼ │
+│           │     ┌──────────────────┐ ┌───────────────────┐ ┌───────────────┐
+│           │     │ SecurityReviewer │ │BugDetectionReviewer│ │CodeQualityRev.│
+│           │     └────────┬─────────┘ └─────────┬─────────┘ └───────┬───────┘
+│           │              │                     │                   │ │
+│           └──────────────┴─────────────────────┴───────────────────┘ │
+│                                        │                             │
+│                 ┌──────────────────────┴────────────────────┐        │
+│                 ▼                                           ▼        │
+│      ┌──────────────────┐                        ┌─────────────────┐ │
+│      │  GeminiProvider  │                        │RetrievalService │ │
+│      │ (3 independent   │                        │(role-specific   │ │
+│      │  API requests)   │                        │ RAG queries)    │ │
+│      └──────────────────┘                        └────────┬────────┘ │
+│                                                           ▼          │
+│      ┌──────────────────────┐                    ┌─────────────────┐ │
+│      │ReviewResultAggregator│                    │    ChromaDB     │ │
+│      │(normalize, dedup,    │                    │  (persistent)   │ │
+│      │ sort, summarize)     │                    └─────────────────┘ │
+│      └──────────┬───────────┘                                        │
+│                 ▼                                                    │
+│      ┌──────────────────────────────────────────────────────────┐    │
+│      │  ReviewRepository (PyMongo → MongoDB `reviews`)          │    │
+│      └──────────────────────────────────────────────────────────┘    │
+└──────────────────────────────────────────────────────────────────────┘
                          │
              ┌───────────┴────────────┐
              ▼                        ▼
      ┌───────────────┐      ┌──────────────────┐
-     │  MongoDB       │      │  Google Gemini   │
-     │  (local/Atlas) │      │  API (external)  │
+     │  MongoDB      │      │  Google Gemini   │
+     │ (codesage db) │      │  API (external)  │
      └───────────────┘      └──────────────────┘
 ```
 
@@ -211,22 +228,25 @@ Ai_Code_Review/
 - Shared between API layer and services; services accept and return these models.
 - Finding model is defined once in `finding.py` and imported everywhere.
 
-### 3.5 Review Orchestrator (`app/services/orchestrator.py`)
-- Entry point for all review logic. Called by the API layer.
-- Runs static analysis synchronously in a thread pool executor (blocking subprocesses).
-- Calls `RetrievalService` to build the RAG context.
-- Calls `GeminiProvider` with code + static-analysis summary + RAG context.
-- Merges LLM findings and static-analysis findings into a single list.
-- Persists the completed review via `ReviewRepository`.
-- Returns the full `ReviewResponse`.
+### 3.5 Review Orchestrators & Multi-Agent Architecture
+- **`ReviewOrchestrator` (`app/services/orchestrator.py`)**: Dispatches `single` mode directly or delegates `multi_agent` mode to `MultiAgentReviewOrchestrator`.
+- **Independent Agents (`app/agents/`)**:
+  - `SecurityReviewer`: Detects injection, secrets, unsafe APIs, auth/authz flaws, and insecure input/data handling. Strictly scoped to `category = "security"`.
+  - `BugDetectionReviewer`: Detects logic errors, incorrect control flow, boundary failures, null/empty input handling, and runtime exceptions. Strictly scoped to `category = "correctness"`.
+  - `CodeQualityReviewer`: Detects unclear naming, high complexity, duplicated logic, poor separation of concerns, and convention violations. Strictly scoped to `category in {"maintainability", "style"}`.
+  - Each agent inherits from `BaseAgentReviewer`, has its own role-specific system prompt, makes an independent Gemini generation call via the shared `GeminiProvider`, enforces category boundaries in Pydantic post-validation, and tracks independent execution status (`pending`, `running`, `completed`, `failed`, `timed_out`).
+- **`MultiAgentReviewOrchestrator` (`app/services/multi_agent_orchestrator.py`)**:
+  - Retrieves role-appropriate RAG citations concurrently for all three agents via `RetrievalService.query_for_agent()`.
+  - Launches all three independent reviewer tasks concurrently using `asyncio.gather(..., return_exceptions=True)` and `asyncio.to_thread()` + `asyncio.wait_for()` so the FastAPI event loop is never blocked and one agent failure/timeout does not cancel the others.
+- **`ReviewResultAggregator` (`app/services/aggregator.py`)**:
+  - Normalizes findings, preserves `agent` and `contributing_agents` attribution, performs conservative deduplication (never merging distinct issues merely because they share a line), sorts by severity (`critical` → `info`), computes `partial_failure` / `all_failed`, and generates the combined summary.
 
 ### 3.6 LLM Provider (`app/services/llm_provider.py`)
-- Wraps the Google Gemini API. Contains a `GeminiProvider` class.
-- Builds prompts from templates; requests structured JSON output.
-- Validates the JSON response against `List[Finding]` before returning it.
-- Marks all returned findings with `source="llm"` and `verification_status="unverified"`.
-- Applies timeout (configurable, default 60 s) and bounded retries (max 2).
-- **Never** exposes the API key outside this module.
+- Wraps the Google Gemini API. Contains a single shared `GeminiProvider` class.
+- Supports both default single-reviewer prompts (`review_code`) and role-specific agent system instructions (`review_with_system_instruction`) with thread-safe `genai.configure` locking.
+- Validates JSON responses against `RawReviewOutput` and converts to `List[Finding]` with `source="llm"` and `verification_status="unverified"`, rejecting out-of-scope categories.
+- Applies configurable timeout (default 30s) and bounded retries (max 1 for transient timeouts/5xx; fail-fast for HTTP 429 quota exhaustion and auth/config errors).
+- **Never** exposes or logs the API key (`[REDACTED_API_KEY]`).
 
 ### 3.7 Static Analysis (`app/services/static_analysis.py`)
 - Runs `ruff check --output-format json` and `bandit -f json` as subprocesses.
@@ -237,15 +257,16 @@ Ai_Code_Review/
 - Returns empty list on tool failure; logs the error.
 
 ### 3.8 Retrieval Service (`app/services/retrieval.py`)
-- Wraps ChromaDB; exposes `query(text: str, n_results: int) -> List[Citation]`.
+- Wraps ChromaDB; exposes `query(text: str, n_results: int, language: str | None) -> List[Citation]` and `query_for_agent(code, agent_role, language, context, n_results) -> List[Citation]` for role-tailored queries without duplicating the vector database or ingestion pipeline.
 - Embedding model: `all-MiniLM-L6-v2` via `sentence-transformers` (runs locally, no external call).
-- Returns citations with `document_title`, `chunk_text`, `source_file`, and `relevance_score`.
-- Returns empty list if ChromaDB collection is empty (RAG is gracefully degraded).
+- Protected with a thread-safe initialization lock for concurrent multi-agent retrieval.
+- Returns citations with `document_title`, `chunk_text`, `source_file`, `source_url`, `section`, and `relevance_score`.
+- Returns empty list if ChromaDB collection is empty or RAG is disabled.
 
 ### 3.9 Persistence (`app/services/persistence.py`)
-- `ReviewRepository` wraps a PyMongo collection.
-- Stores and retrieves `ReviewResponse` documents as BSON.
-- Provides `save()`, `get_by_id()`, `list_paginated()`.
+- `ReviewRepository` wraps the PyMongo `reviews` collection in the `codesage` database.
+- Stores and retrieves both `single` and `multi_agent` `ReviewResponse` documents (including `agent_results`, `agent_statuses`, `partial_failure`, `deduplicated_count`, and 500-char `code_snippet` without storing full user source code).
+- Provides `save()`, `get_by_id()`, `list_paginated()`, maintaining backward compatibility with legacy single-review documents.
 - MongoDB `_id` is stored as the review's stable UUID string (not ObjectId).
 
 ### 3.10 RAG Ingestion (`app/rag/ingest.py`)
@@ -400,9 +421,9 @@ Client POST /api/v1/reviews
 | Route                     | Component             | Description                                              |
 |---------------------------|-----------------------|----------------------------------------------------------|
 | `/`                       | `LandingPage`         | Hero, feature highlights, CTA → `/review`               |
-| `/review`                 | `ReviewPage`          | Monaco editor, submit button, live findings panel        |
+| `/review`                 | `WorkspacePage`       | Monaco editor, mode toggle, live single/multi-agent panel|
 | `/history`                | `HistoryPage`         | Paginated list of past reviews; click → detail           |
-| `/history/:reviewId`      | `ReviewDetailPage`    | Full findings, citations, diffs for a specific review    |
+| `/reviews/:reviewId`      | `ReviewDetailPage`    | Full findings, agent results, citations, diffs           |
 
 All routes wrapped in a shared `Navbar` and `Footer`.
 
@@ -465,13 +486,23 @@ All routes wrapped in a shared `Navbar` and `Footer`.
 ```json
 {
   "_id": "uuid-string",
-  "submitted_at": "2026-10-30T06:21:00Z",
+  "id": "uuid-string",
+  "submitted_at": "2026-12-12T00:00:00Z",
   "code_hash": "sha256hex",
   "language": "python",
+  "review_mode": "multi_agent",
   "code_snippet": "... first 500 chars ...",
-  "findings": [ /* array of Finding objects */ ],
+  "findings": [ /* array of Finding objects with agent & contributing_agents */ ],
+  "agent_results": [ /* array of AgentReviewResult objects (empty for single mode) */ ],
+  "agent_statuses": {
+    "security": "completed",
+    "bug_detection": "completed",
+    "code_quality": "completed"
+  },
+  "partial_failure": false,
+  "deduplicated_count": 0,
   "summary": "string",
-  "static_analysis_ran": true,
+  "static_analysis_ran": false,
   "rag_context_retrieved": true,
   "finding_counts": {
     "critical": 0,

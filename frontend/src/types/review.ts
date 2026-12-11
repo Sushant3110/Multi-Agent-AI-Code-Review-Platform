@@ -17,6 +17,17 @@ export type FindingSource = 'llm' | 'ruff' | 'bandit';
 
 export type VerificationStatus = 'deterministic' | 'unverified';
 
+export type ReviewMode = 'single' | 'multi_agent';
+
+export type AgentRole = 'security' | 'bug_detection' | 'code_quality';
+
+export type AgentExecutionStatus =
+  | 'pending'
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'timed_out';
+
 export interface LineRange {
   start: number;
   end: number;
@@ -49,6 +60,22 @@ export interface Finding {
   patch: Patch | null;
   citations: Citation[];
   verification_status: VerificationStatus;
+  agent?: AgentRole | null;
+  contributing_agents?: AgentRole[];
+}
+
+export interface AgentReviewResult {
+  agent: AgentRole;
+  agent_name: string;
+  description: string;
+  status: AgentExecutionStatus;
+  summary: string;
+  findings: Finding[];
+  finding_count: number;
+  rag_context_retrieved: boolean;
+  error_message?: string | null;
+  error_code?: string | null;
+  duration_ms?: number | null;
 }
 
 export type SupportedLanguage =
@@ -66,6 +93,7 @@ export interface ReviewRequest {
   code: string;
   language: SupportedLanguage;
   context?: string | null;
+  review_mode?: ReviewMode;
 }
 
 export interface FindingCounts {
@@ -81,8 +109,12 @@ export interface ReviewResponse {
   submitted_at: string;
   code_hash: string;
   language: string;
+  review_mode?: ReviewMode;
   summary: string;
   findings: Finding[];
+  agent_results?: AgentReviewResult[];
+  partial_failure?: boolean;
+  deduplicated_count?: number;
   static_analysis_ran: boolean;
   rag_context_retrieved: boolean;
   finding_counts: FindingCounts;
@@ -94,6 +126,8 @@ export interface ReviewSummary {
   code_snippet: string;
   finding_counts: FindingCounts;
   language: string;
+  review_mode?: ReviewMode;
+  agent_statuses?: Record<string, AgentExecutionStatus>;
 }
 
 export interface PaginatedResponse<T> {
@@ -111,6 +145,7 @@ export interface CapabilitiesResponse {
   rag_enabled: boolean;
   rag_document_count: number;
   max_code_size_bytes: number;
+  supported_review_modes?: ReviewMode[];
 }
 
 export interface HealthResponse {

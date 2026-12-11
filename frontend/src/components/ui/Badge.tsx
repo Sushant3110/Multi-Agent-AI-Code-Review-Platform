@@ -10,8 +10,20 @@ import {
   FileCode,
   Sparkles,
   Terminal,
+  Bug,
+  Wrench,
+  Clock,
+  XCircle,
+  Loader2,
 } from 'lucide-react';
-import type { Category, FindingSource, Severity, VerificationStatus } from '../../types/review';
+import type {
+  AgentExecutionStatus,
+  AgentRole,
+  Category,
+  FindingSource,
+  Severity,
+  VerificationStatus,
+} from '../../types/review';
 
 interface SeverityBadgeProps {
   severity: Severity;
@@ -153,6 +165,118 @@ export const VerificationBadge: React.FC<VerificationBadgeProps> = ({ status, cl
         <HelpCircle className="w-3 h-3 text-amber-400" aria-hidden="true" />
       )}
       {isDeterministic ? 'Deterministic' : 'Unverified (LLM)'}
+    </span>
+  );
+};
+
+const AGENT_LABELS: Record<AgentRole, string> = {
+  security: 'Security Reviewer',
+  bug_detection: 'Bug Detection Reviewer',
+  code_quality: 'Code Quality Reviewer',
+};
+
+const AGENT_STYLES: Record<AgentRole, { bg: string; text: string; border: string; icon: React.ReactNode }> = {
+  security: {
+    bg: 'bg-rose-950/50',
+    text: 'text-rose-300',
+    border: 'border-rose-700/50',
+    icon: <Shield className="w-3 h-3 text-rose-400" aria-hidden="true" />,
+  },
+  bug_detection: {
+    bg: 'bg-amber-950/50',
+    text: 'text-amber-300',
+    border: 'border-amber-700/50',
+    icon: <Bug className="w-3 h-3 text-amber-400" aria-hidden="true" />,
+  },
+  code_quality: {
+    bg: 'bg-sky-950/50',
+    text: 'text-sky-300',
+    border: 'border-sky-700/50',
+    icon: <Wrench className="w-3 h-3 text-sky-400" aria-hidden="true" />,
+  },
+};
+
+interface AgentBadgeProps {
+  agent: AgentRole;
+  contributingAgents?: AgentRole[];
+  className?: string;
+}
+
+export const AgentBadge: React.FC<AgentBadgeProps> = ({
+  agent,
+  contributingAgents,
+  className = '',
+}) => {
+  const roles = contributingAgents && contributingAgents.length > 0 ? contributingAgents : [agent];
+  const style = AGENT_STYLES[agent] || AGENT_STYLES.code_quality;
+  const label = roles.map((r) => AGENT_LABELS[r] || r).join(' + ');
+
+  return (
+    <span
+      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs font-medium border ${style.bg} ${style.text} ${style.border} ${className}`}
+      title={`Identified by ${label}`}
+    >
+      {style.icon}
+      <span>{label}</span>
+    </span>
+  );
+};
+
+interface AgentStatusBadgeProps {
+  status: AgentExecutionStatus;
+  className?: string;
+}
+
+export const AgentStatusBadge: React.FC<AgentStatusBadgeProps> = ({ status, className = '' }) => {
+  const configs: Record<
+    AgentExecutionStatus,
+    { label: string; bg: string; text: string; border: string; icon: React.ReactNode }
+  > = {
+    pending: {
+      label: 'Pending',
+      bg: 'bg-slate-800/60',
+      text: 'text-slate-300',
+      border: 'border-slate-700/60',
+      icon: <Clock className="w-3 h-3 text-slate-400" aria-hidden="true" />,
+    },
+    running: {
+      label: 'Running',
+      bg: 'bg-indigo-950/60',
+      text: 'text-indigo-300',
+      border: 'border-indigo-700/50',
+      icon: <Loader2 className="w-3 h-3 text-indigo-400 animate-spin" aria-hidden="true" />,
+    },
+    completed: {
+      label: 'Completed',
+      bg: 'bg-emerald-950/60',
+      text: 'text-emerald-300',
+      border: 'border-emerald-700/50',
+      icon: <CheckCircle2 className="w-3 h-3 text-emerald-400" aria-hidden="true" />,
+    },
+    failed: {
+      label: 'Failed',
+      bg: 'bg-red-950/60',
+      text: 'text-red-300',
+      border: 'border-red-700/50',
+      icon: <XCircle className="w-3 h-3 text-red-400" aria-hidden="true" />,
+    },
+    timed_out: {
+      label: 'Timed Out',
+      bg: 'bg-orange-950/60',
+      text: 'text-orange-300',
+      border: 'border-orange-700/50',
+      icon: <Clock className="w-3 h-3 text-orange-400" aria-hidden="true" />,
+    },
+  };
+
+  const cfg = configs[status] || configs.pending;
+
+  return (
+    <span
+      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border ${cfg.bg} ${cfg.text} ${cfg.border} ${className}`}
+    >
+      {cfg.icon}
+      <span>{cfg.label}</span>
     </span>
   );
 };

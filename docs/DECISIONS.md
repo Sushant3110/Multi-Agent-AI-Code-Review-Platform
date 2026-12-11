@@ -160,6 +160,18 @@ _Last updated: Phase 0 (2026-10-30)_
 
 ---
 
+## DEC-014 — Three-Agent Concurrent Review Architecture & Persistence
+
+**Decision:** Extend `ReviewOrchestrator` with an optional `review_mode: "multi_agent"` mode orchestrated by `MultiAgentReviewOrchestrator`, executing three independent reviewer classes (`SecurityReviewer`, `BugDetectionReviewer`, `CodeQualityReviewer`) concurrently via `asyncio.gather()` and `asyncio.to_thread()` over a single shared `GeminiProvider` and `RetrievalService`. Implement `ReviewRepository` in `app/services/persistence.py` using the single existing MongoDB `reviews` collection.
+
+**Rationale:** Running three independent, role-scoped Gemini requests in parallel yields deeper, lower-noise analysis across security, correctness, and maintainability without introducing external agent frameworks (CrewAI/AutoGen/LangGraph) or duplicating the ChromaDB/MongoDB infrastructure. Offloading synchronous `google.generativeai` SDK calls via `asyncio.to_thread` avoids blocking the FastAPI event loop while remaining compatible with the existing provider retry/timeout/redaction logic.
+
+**Consequence:** Multi-agent mode makes 3 concurrent Gemini API calls per review, supports partial success when individual agents fail or time out, conservatively deduplicates findings in `ReviewResultAggregator`, and preserves full backward compatibility for `review_mode="single"` and legacy MongoDB history records.
+
+**Date:** 2026-12-12
+
+---
+
 ## Assumptions
 
 1. The development machine has Python 3.11+, Node.js 20+, Docker, and internet access.

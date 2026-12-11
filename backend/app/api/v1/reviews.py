@@ -6,6 +6,7 @@ GET  /api/v1/reviews/{id}     — retrieve a completed review by ID
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 
@@ -13,7 +14,7 @@ from fastapi import APIRouter, HTTPException, Request, status
 
 from app.api.deps import OrchestratorDep
 from app.schemas.common import ErrorResponse
-from app.schemas.review import ReviewRequest, ReviewResponse
+from app.schemas.review import ReviewMode, ReviewRequest, ReviewResponse
 from app.services.llm_provider import (
     LLMConfigurationError,
     LLMProviderError,
@@ -21,6 +22,7 @@ from app.services.llm_provider import (
     LLMResponseValidationError,
     LLMTimeoutError,
 )
+from app.services.persistence import PersistenceError, ReviewRepository
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["reviews"])
@@ -64,9 +66,22 @@ async def create_review(
             },
         )
 
-    # 2. Execute review via orchestrator
+    # 2. Execute review via orchestrator (single or concurrent multi-agent)
     try:
-        response = orchestrator.run_review(body)
+        if body.review_mode == ReviewMode.multi_agent:
+            response = await orchestrator.run_multi_agent_review(body)
+        else:
+            response = await asyncio.to_thread(orchestrator.run_review, body)
+
+        # 3. Persist review result to MongoDB if connected (non-fatal on DB unavailability)
+        mongo_db = getattr(request.app.state, "mongo_db", None)
+        if mongo_db is not None:
+            try:
+                repo = ReviewRepository(mongo_db)
+                await asyncio.to_thread(repo.save, response, body.code[:500])
+            except PersistenceError as exc:
+                logger.warning("Review %s completed but persistence failed: %s", response.id, exc)
+
         return response
     except LLMConfigurationError as exc:
         logger.warning("Review requested but LLM is not configured or authentication failed: %s", exc)
@@ -130,7 +145,7 @@ async def create_review(
     responses={
         404: {"model": ErrorResponse, "description": "Review not found"},
         422: {"model": ErrorResponse, "description": "Invalid review ID format"},
-        503: {"model": ErrorResponse, "description": "Persistence not yet implemented"},
+        503: {"model": ErrorResponse, "description": "Persistence unavailable"},
     },
     summary="Get a review by ID",
     description="Returns the full review result for a previously submitted review.",
@@ -139,7 +154,7 @@ async def get_review(
     review_id: str,
     request: Request,
 ) -> ReviewResponse:
-    """Retrieve review by ID (stub until Phase 5 persistence)."""
+    """Retrieve a persisted review by its UUID."""
     uuid_pattern = re.compile(
         r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
         re.IGNORECASE,
@@ -153,10 +168,35 @@ async def get_review(
             },
         )
 
-    raise HTTPException(
-        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-        detail={
-            "detail": "Review persistence is not yet implemented (Phase 5).",
-            "code": "SERVICE_UNAVAILABLE",
-        },
-    )
+    mongo_db = getattr(request.app.state, "mongo_db", None)
+    if mongo_db is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "detail": "Review persistence is unavailable because MongoDB is not connected.",
+                "code": "SERVICE_UNAVAILABLE",
+            },
+        )
+
+    try:
+        repo = ReviewRepository(mongo_db)
+        review = await asyncio.to_thread(repo.get_by_id, review_id)
+    except PersistenceError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "detail": "Failed to retrieve review from MongoDB.",
+                "code": "SERVICE_UNAVAILABLE",
+            },
+        ) from exc
+
+    if review is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={
+                "detail": f"Review '{review_id}' was not found.",
+                "code": "REVIEW_NOT_FOUND",
+            },
+        )
+
+    return review

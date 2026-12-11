@@ -324,3 +324,36 @@ $env:PYTHONPATH = "backend"; & "backend\.venv\Scripts\python.exe" -m pytest back
 ## Phase 7 — Docker Compose, Final Verification
 
 **Status:** 🔲 Not started
+
+---
+
+## Upgrade — Three-Agent Gemini-Powered Multi-Agent Code Review System & MongoDB Persistence
+
+**Status:** ✅ Complete  
+**Date completed:** 2026-12-12
+
+### Implemented / Created / Updated Files
+| File | Role / Changes |
+|------|----------------|
+| `backend/app/agents/base.py` | `BaseAgentReviewer` with role-specific prompt template, untrusted-data boundaries, `asyncio.to_thread` + `asyncio.wait_for` execution, category enforcement, and independent error/timeout status mapping. |
+| `backend/app/agents/security_reviewer.py` | `SecurityReviewer` scoped to `security` vulnerabilities. |
+| `backend/app/agents/bug_detection_reviewer.py` | `BugDetectionReviewer` scoped to `correctness` bugs and edge cases. |
+| `backend/app/agents/code_quality_reviewer.py` | `CodeQualityReviewer` scoped to `maintainability` and `style`. |
+| `backend/app/services/aggregator.py` | `ReviewResultAggregator` with normalization, conservative deduplication, attribution merging, severity sorting, and partial/total failure handling. |
+| `backend/app/services/multi_agent_orchestrator.py` | `MultiAgentReviewOrchestrator` running role-specific RAG retrieval and all three Gemini agents concurrently via `asyncio.gather`. |
+| `backend/app/services/citation_grounding.py` | Shared RAG citation grounding helper without citation fabrication. |
+| `backend/app/services/llm_provider.py` | Added thread-safe `review_with_system_instruction` and `format_language_label`, enforcing `allowed_categories` and preserving single-reviewer compatibility. |
+| `backend/app/services/retrieval.py` | Added thread-safe ChromaDB initialization lock and `query_for_agent` for role-tailored RAG retrieval. |
+| `backend/app/services/orchestrator.py` | Added `run_multi_agent_review` while preserving `run_review` for single-reviewer mode. |
+| `backend/app/services/persistence.py` | Implemented `ReviewRepository` using PyMongo (`reviews` collection) supporting both `single` and `multi_agent` reviews and legacy records. |
+| `backend/app/schemas/` | Extended `Finding`, `ReviewRequest`, `ReviewResponse`, `ReviewSummary`, `CapabilitiesResponse` with `ReviewMode`, `AgentRole`, `AgentExecutionStatus`, and `AgentReviewResult`. |
+| `backend/app/api/v1/reviews.py`, `history.py` | Wired `POST /api/v1/reviews` (`single` / `multi_agent`), `GET /api/v1/reviews/{id}`, and `GET /api/v1/history` to orchestration and MongoDB persistence. |
+| `frontend/src/` | Added review mode toggle (`WorkspacePage.tsx`), `MultiAgentResultsView.tsx`, `AgentBadge`/`AgentStatusBadge`, `ReviewDetailPage.tsx`, and history mode badges. |
+| `backend/tests/` & `frontend/src/test/` | Added unit, concurrency, aggregation, API, persistence, and React Testing Library multi-agent tests. |
+
+### Verification Results
+- **Backend Pytest**: `187 passed`
+- **Backend Ruff (modified/created modules)**: `All checks passed!`
+- **Frontend `tsc --noEmit`**: `0 errors`
+- **Frontend Vitest**: `38 passed across 5 test files`
+- **Frontend Vite Build**: Succeeded cleanly (`dist/`)

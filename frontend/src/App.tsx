@@ -5,6 +5,7 @@ import { Footer } from './components/layout/Footer';
 import { LandingPage } from './pages/LandingPage';
 import { WorkspacePage } from './pages/WorkspacePage';
 import { HistoryPage } from './pages/HistoryPage';
+import { ReviewDetailPage } from './pages/ReviewDetailPage';
 import { NotFoundPage } from './pages/NotFoundPage';
 
 export const App: React.FC = () => {
@@ -17,6 +18,7 @@ export const App: React.FC = () => {
             <Route path="/" element={<LandingPage />} />
             <Route path="/review" element={<WorkspacePage />} />
             <Route path="/history" element={<HistoryPage />} />
+            <Route path="/reviews/:reviewId" element={<ReviewDetailPage />} />
             <Route path="*" element={<NotFoundPage />} />
           </Routes>
         </main>

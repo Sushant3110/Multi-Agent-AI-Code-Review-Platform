@@ -1,5 +1,5 @@
 import React from 'react';
-import { CheckCircle2, ShieldCheck, Database, Calendar, Hash, FileCode } from 'lucide-react';
+import { CheckCircle2, ShieldCheck, Database, Calendar, Hash, FileCode, Users } from 'lucide-react';
 import type { ReviewResponse } from '../../types/review';
 
 interface ReviewSummaryCardProps {
@@ -40,7 +40,16 @@ export const ReviewSummaryCard: React.FC<ReviewSummaryCardProps> = ({ review, cl
         </div>
 
         {/* Feature status badges */}
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {review.review_mode === 'multi_agent' && (
+            <span
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-mono bg-violet-950/70 text-violet-300 border border-violet-700/50"
+              title="Three independent Gemini reviewers executed concurrently"
+            >
+              <Users className="w-3 h-3 text-violet-400" />
+              Multi-Agent (3 Reviewers)
+            </span>
+          )}
           {review.rag_context_retrieved && (
             <span
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-mono bg-indigo-950/70 text-indigo-300 border border-indigo-700/50"

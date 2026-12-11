@@ -20,13 +20,14 @@ Existing AI coding assistants suffer from critical limitations:
 
 ## 2. Core Features
 
+- **Single & Three-Agent Review Modes**: Choose between the classic **Single Reviewer** or **Multi-Agent Review**, which runs three independent Gemini-powered specialists concurrently (`SecurityReviewer`, `BugDetectionReviewer`, and `CodeQualityReviewer`) via `asyncio.gather()` and aggregates/deduplicates their findings with partial-failure resilience.
 - **Multi-Language Support (9 Languages)**: Native support for **Python, Java, JavaScript, TypeScript, C, C++, HTML, CSS, and SQL** with language auto-detection and Monaco syntax highlighting.
-- **RAG-Grounded Guidelines**: Persistent ChromaDB vector database with `all-MiniLM-L6-v2` embeddings over 11 curated guideline documents. Findings cite authentic document titles, sections, source URLs, and relevance scores.
-- **Structured Findings**: Every finding is categorized (`security`, `correctness`, `maintainability`, `style`), assigned a severity (`critical`, `high`, `medium`, `low`, `info`), includes grounded line references, quoted evidence, and verification status (`unverified` for AI findings).
+- **RAG-Grounded Guidelines**: Persistent ChromaDB vector database with `all-MiniLM-L6-v2` embeddings over 11 curated guideline documents, extended with role-specific queries (`query_for_agent`) for Security, Bug Detection, and Code Quality reviewers. Findings cite authentic document titles, sections, source URLs, and relevance scores.
+- **Structured Findings & Agent Attribution**: Every finding is categorized (`security`, `correctness`, `performance`, `maintainability`, `style`, `documentation`), assigned a severity (`critical`, `high`, `medium`, `low`, `info`), stamped with `agent` / `contributing_agents`, includes grounded line references, quoted evidence, and verification status (`unverified` for AI findings).
 - **Suggested Fix Diff Viewer**: Side-by-side and unified diff comparison showing original code vs. suggested patch with an explicit safety notice (never auto-executed).
-- **Defensive Prompt Boundaries**: Code and guidelines are isolated within explicit structural markers to neutralize prompt injection attacks.
-- **Fail-Fast Gemini Resilience**: 30-second request timeout with at most one bounded retry for transient network hiccups, immediate fail-fast on HTTP 429 quota exhaustion or auth errors, and complete API key redaction in logs.
-- **Review History & Search**: Paginated review history interface with real-time text search and severity filters.
+- **Defensive Prompt Boundaries**: Code and guidelines are isolated within explicit structural markers to neutralize prompt injection attacks across all single and multi-agent prompts.
+- **Fail-Fast Gemini Resilience**: 30-second request timeout with at most one bounded retry for transient network hiccups, immediate fail-fast on HTTP 429 quota exhaustion or auth errors, partial-success isolation across agents, and complete API key redaction in logs.
+- **MongoDB Persistence & Review History**: `ReviewRepository` persists both `single` and `multi_agent` reviews in MongoDB (`reviews` collection) with paginated history, search, and full detail views (`/reviews/:id`).
 - **Zero Server-Side Execution**: Submitted code is analyzed statically and semantically; it is never imported, compiled, or executed by the backend process.
 
 ---
@@ -34,44 +35,53 @@ Existing AI coding assistants suffer from critical limitations:
 ## 3. Architecture & Data Flow
 
 ```
-┌────────────────────────────────────────────────────────────────────────┐
-│  Browser (React 18 + TypeScript + Vite + Tailwind CSS + Monaco Editor) │
-│  Landing Page  │  Review Workspace  │  Review History                  │
-└───────────────────────────────────┬────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────────────┐
+│  Browser (React 18 + TypeScript + Vite + Tailwind CSS + Monaco Editor)   │
+│  Landing │ Workspace (Single / Multi-Agent) │ History │ Review Detail    │
+└───────────────────────────────────┬──────────────────────────────────────┘
                                     │ HTTP / JSON (CORS-restricted)
                                     ▼
-┌────────────────────────────────────────────────────────────────────────┐
-│  FastAPI Application (Python 3.11+)                                    │
-│                                                                        │
-│  ┌─────────────────┐   ┌──────────────────────┐   ┌─────────────────┐ │
-│  │   API Routers   │──▶│  ReviewOrchestrator  │◀──│ Pydantic Config │ │
-│  │  /health, /ready│   └──────────┬───────────┘   └─────────────────┘ │
-│  │  /capabilities  │              │                                    │
-│  │  /reviews       │    ┌─────────┴─────────┐                         │
-│  │  /history       │    ▼                   ▼                         │
-│  └─────────────────┘ ┌──────────────┐    ┌──────────────────────────┐ │
-│                      │ GeminiProvider│   │ RetrievalService (RAG)   │ │
-│                      │ (gemini-1.5-  │   │ - ChromaDB Persistent    │ │
-│                      │  flash)       │   │ - sentence-transformers  │ │
-│                      └──────┬───────┘    │   all-MiniLM-L6-v2       │ │
-│                             │            └────────────┬─────────────┘ │
-│                             │                         │               │
-└─────────────────────────────┼─────────────────────────┼───────────────┘
-                              │                         │
-                              ▼                         ▼
-                     ┌──────────────────┐      ┌─────────────────┐
-                     │  Google Gemini   │      │ ChromaDB Store  │
-                     │  Generative AI   │      │ (./chroma_data) │
-                     └──────────────────┘      └─────────────────┘
+┌──────────────────────────────────────────────────────────────────────────┐
+│  FastAPI Application (Python 3.11+)                                      │
+│                                                                          │
+│  ┌─────────────────┐   ┌────────────────────────┐   ┌─────────────────┐ │
+│  │   API Routers   │──▶│   ReviewOrchestrator   │◀──│ Pydantic Config │ │
+│  │  /health, /ready│   │  (single | multi_agent)│   └─────────────────┘ │
+│  │  /capabilities  │   └───────────┬────────────┘                       │
+│  │  /reviews       │               │                                    │
+│  │  /history       │   ┌───────────┴───────────────────────┐            │
+│  └─────────────────┘   ▼                                   ▼            │
+│              ┌───────────────────────────┐   ┌────────────────────────┐ │
+│              │MultiAgentReviewOrchestrator│  │ RetrievalService (RAG) │ │
+│              │ (asyncio.gather parallel) │   │ - query_for_agent()    │ │
+│              └──┬──────────┬──────────┬──┘   │ - ChromaDB Persistent  │ │
+│                 ▼          ▼          ▼      │ - all-MiniLM-L6-v2     │ │
+│        ┌──────────┐ ┌───────────┐ ┌────────┐ └────────────┬───────────┘ │
+│        │ Security │ │Bug Detect.│ │Quality │              │             │
+│        │ Reviewer │ │ Reviewer  │ │Reviewer│              │             │
+│        └────┬─────┘ └─────┬─────┘ └───┬────┘              │             │
+│             └─────────────┼───────────┘                   │             │
+│                           ▼                               ▼             │
+│                  ┌─────────────────┐             ┌─────────────────┐    │
+│                  │ GeminiProvider  │             │ ChromaDB Store  │    │
+│                  │ (3 independent  │             │ (./chroma_data) │    │
+│                  │  API calls)     │             └─────────────────┘    │
+│                  └────────┬────────┘                                    │
+│                           ▼                                             │
+│                  ┌────────────────────────┐      ┌─────────────────┐    │
+│                  │ ReviewResultAggregator │─────▶│ReviewRepository │    │
+│                  │ (normalize, dedup,sort)│      │  (MongoDB)      │    │
+│                  └────────────────────────┘      └─────────────────┘    │
+└──────────────────────────────────────────────────────────────────────────┘
 ```
 
-### Review Lifecycle Data Flow
-1. **Submission**: User submits code via the React Monaco Editor workspace (`POST /api/v1/reviews`).
-2. **Validation**: FastAPI parses the payload through `ReviewRequest` (size capped at 32 KB, language validated against `SupportedLanguage` registry).
-3. **RAG Retrieval**: `ReviewOrchestrator` queries ChromaDB for the top-k most semantically relevant guidelines matching the code and language.
-4. **LLM Evaluation**: `GeminiProvider` builds a defensive prompt injecting guidelines as untrusted reference material, queries `gemini-1.5-flash` in strict JSON mode with a 30s timeout.
-5. **Output Validation & Grounding**: LLM output is validated against Pydantic `Finding` schemas. Findings are grounded to actual retrieved citations and sorted by severity.
-6. **Delivery**: Structured `ReviewResponse` is returned to the frontend for visualization.
+### Multi-Agent Review Lifecycle
+1. **Submission & Mode Selection**: User selects `Single Reviewer` or `Multi-Agent Review` (`review_mode: "multi_agent"`) in the workspace and submits via `POST /api/v1/reviews`.
+2. **Validation**: FastAPI validates payload size (≤ 32 KB), language (`SupportedLanguage`), and `review_mode`.
+3. **Role-Specific RAG Retrieval**: `MultiAgentReviewOrchestrator` concurrently queries ChromaDB via `RetrievalService.query_for_agent()` for security, defensive correctness, and code-quality guidelines.
+4. **Concurrent Independent Gemini Calls**: `SecurityReviewer`, `BugDetectionReviewer`, and `CodeQualityReviewer` execute concurrently via `asyncio.gather()` + `asyncio.to_thread()`, each invoking `GeminiProvider` with its own role-specific system prompt, category constraints, and untrusted-data boundaries.
+5. **Aggregation & Deduplication**: `ReviewResultAggregator` validates categories, preserves `agent`/`contributing_agents` attribution, conservatively merges genuine duplicates (without collapsing distinct issues on the same line), sorts critical → info, and tracks `partial_failure` if one or two agents fail/time out.
+6. **Persistence & Delivery**: `ReviewRepository` persists the review (and 500-char snippet, never full code) to MongoDB, returning the structured `ReviewResponse`.
 
 ---
 
@@ -246,23 +256,28 @@ Invoke-RestMethod -Uri "http://localhost:8000/api/v1/capabilities"
 
 ### Submit Code for Review (`POST /api/v1/reviews`)
 ```powershell
+# Multi-agent review (set review_mode = "single" or omit for single reviewer)
 $body = @{
     code = "import sqlite3`ndef get_user(uid):`n    conn = sqlite3.connect('app.db')`n    return conn.execute(f'SELECT * FROM users WHERE id = {uid}').fetchone()`n"
     language = "python"
     context = "Web authentication endpoint"
+    review_mode = "multi_agent"
 } | ConvertTo-Json
 
 Invoke-RestMethod -Uri "http://localhost:8000/api/v1/reviews" -Method POST -Body $body -ContentType "application/json"
 ```
 
-#### Sample JSON Response
+#### Sample JSON Response (`multi_agent`)
 ```json
 {
   "id": "e4f8d382-77c1-4b2a-89a1-893f4e19d7b2",
-  "submitted_at": "2026-10-31T15:00:00Z",
+  "submitted_at": "2026-12-12T00:00:00Z",
   "code_hash": "a6c9d2f...",
   "language": "python",
-  "summary": "Critical SQL injection vulnerability detected via f-string formatting in database query. Immediate parameterized query remediation required.",
+  "review_mode": "multi_agent",
+  "summary": "Multi-agent python review completed across 3/3 reviewers...",
+  "partial_failure": false,
+  "deduplicated_count": 0,
   "findings": [
     {
       "id": "py-find-001",
@@ -270,14 +285,15 @@ Invoke-RestMethod -Uri "http://localhost:8000/api/v1/reviews" -Method POST -Body
       "severity": "critical",
       "category": "security",
       "source": "llm",
+      "agent": "security",
+      "contributing_agents": ["security"],
       "verification_status": "unverified",
       "line_range": { "start": 4, "end": 4 },
       "explanation": "Direct interpolation of user-supplied `uid` into SQL query string enables SQL injection attacks.",
       "evidence": "conn.execute(f'SELECT * FROM users WHERE id = {uid}')",
       "patch": {
-        "original_code": "return conn.execute(f'SELECT * FROM users WHERE id = {uid}').fetchone()",
-        "suggested_code": "return conn.execute('SELECT * FROM users WHERE id = ?', (uid,)).fetchone()",
-        "description": "Use parameterized query parameter placeholder instead of string interpolation."
+        "original": "return conn.execute(f'SELECT * FROM users WHERE id = {uid}').fetchone()",
+        "suggested": "return conn.execute('SELECT * FROM users WHERE id = ?', (uid,)).fetchone()"
       },
       "citations": [
         {
@@ -290,6 +306,21 @@ Invoke-RestMethod -Uri "http://localhost:8000/api/v1/reviews" -Method POST -Body
       ]
     }
   ],
+  "agent_results": [
+    {
+      "agent": "security",
+      "agent_name": "Security Reviewer",
+      "description": "Identifies SQL/command injection, hardcoded secrets, unsafe APIs, auth flaws, and insecure input/data handling.",
+      "status": "completed",
+      "summary": "Critical SQL injection detected.",
+      "findings": [],
+      "finding_count": 1,
+      "rag_context_retrieved": true,
+      "error_message": null,
+      "error_code": null,
+      "duration_ms": 1420
+    }
+  ],
   "static_analysis_ran": false,
   "rag_context_retrieved": true
 }
@@ -299,7 +330,7 @@ Invoke-RestMethod -Uri "http://localhost:8000/api/v1/reviews" -Method POST -Body
 
 ## 8. Automated Test Suites
 
-All tests run without requiring live network access or consuming Google Gemini API quota (all external network and LLM calls are mocked).
+All automated tests run without requiring live network access or consuming Google Gemini API quota (all external network and LLM calls are mocked).
 
 ### Backend Test Suite (Pytest)
 ```powershell
@@ -307,22 +338,17 @@ cd backend
 $env:PYTHONPATH = "."
 .\.venv\Scripts\python -m pytest tests/ -v
 ```
-**Results**: **161 passed, 1 skipped** in ~27 seconds.
-- Schema validation, 413 byte limits, 422 error checks: 35 tests
-- Health, readiness, capabilities, multi-language endpoints: 35 tests
-- Gemini provider fail-fast, timeouts, retries, secret redactions: 23 tests
-- ChromaDB multi-language RAG similarity search and grounding: 26 tests
-- Multi-language review API end-to-end: 27 tests
-- History API tests: 15 tests
+**Results**: **187 passed** (including multi-agent unit, concurrency, aggregation/deduplication, API, and MongoDB persistence tests).
 
 ### Frontend Test Suite (Vitest)
 ```powershell
 cd frontend
 npm.cmd test -- --run
 ```
-**Results**: **33 passed across 4 test suites** in ~8 seconds.
-- `WorkspacePage.test.tsx`: Clean multi-language editor, placeholders, review submissions.
-- `LandingPage.test.tsx`: Hero workflow, 9-language badge, feature links.
+**Results**: **38 passed across 5 test suites**.
+- `WorkspacePage.test.tsx`: Clean multi-language editor, placeholders, single-review submissions.
+- `MultiAgentWorkspace.test.tsx`: Mode toggle, multi-agent submission, individual agent sections, combined findings view, partial success, complete failure, and history detail flow.
+- `BadgeAndDiff.test.tsx`: Severity, category, source, verification badges, and diff viewer.
 - `LanguageDetector.test.ts`: Heuristic syntax detection across 9 languages.
 - `HistoryPage.test.tsx`: Paginated history cards and search filtering.
 

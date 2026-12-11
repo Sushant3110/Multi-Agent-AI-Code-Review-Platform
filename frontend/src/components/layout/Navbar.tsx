@@ -11,6 +11,8 @@ export const Navbar: React.FC = () => {
 
   useEffect(() => {
     let mounted = true;
+    let timerId: number | undefined;
+
     const checkStatus = async () => {
       try {
         const caps = await apiClient.getCapabilities();
@@ -21,12 +23,18 @@ export const Navbar: React.FC = () => {
       } catch {
         if (mounted) {
           setBackendOnline(false);
+          // Retry every 5s while offline so starting the backend after the UI auto-recovers
+          timerId = window.setTimeout(checkStatus, 5000);
         }
       }
     };
+
     checkStatus();
     return () => {
       mounted = false;
+      if (timerId !== undefined) {
+        window.clearTimeout(timerId);
+      }
     };
   }, []);
 

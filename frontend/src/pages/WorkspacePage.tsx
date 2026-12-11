@@ -1,12 +1,22 @@
 import React, { useState } from 'react';
-import { Play, Sparkles, RefreshCw, CheckCircle2 } from 'lucide-react';
+import { Play, Sparkles, RefreshCw, CheckCircle2, Users, User } from 'lucide-react';
 import { apiClient, ApiError } from '../api/client';
-import type { Category, Finding, ReviewResponse, Severity, SupportedLanguage } from '../types/review';
+import type {
+  Category,
+  Finding,
+  ReviewMode,
+  ReviewRequest,
+  ReviewResponse,
+  Severity,
+  SupportedLanguage,
+} from '../types/review';
 import { MonacoEditorPane } from '../components/review/MonacoEditorPane';
 import { ReviewSummaryCard } from '../components/review/ReviewSummaryCard';
 import { SeverityFilter } from '../components/review/SeverityFilter';
 import { FindingCard } from '../components/review/FindingCard';
+import { MultiAgentResultsView } from '../components/review/MultiAgentResultsView';
 import { Alert } from '../components/ui/Alert';
+import { AgentStatusBadge } from '../components/ui/Badge';
 import { FindingCardSkeleton, ReviewSummarySkeleton } from '../components/ui/Skeleton';
 
 interface WorkspacePageProps {
@@ -21,6 +31,7 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
   const [code, setCode] = useState<string>(initialCode);
   const [context, setContext] = useState<string>(initialContext);
   const [language, setLanguage] = useState<SupportedLanguage>('python');
+  const [reviewMode, setReviewMode] = useState<ReviewMode>('single');
   const [loading, setLoading] = useState(false);
   const [review, setReview] = useState<ReviewResponse | null>(null);
   const [error, setError] = useState<{ status: number; code: string; message: string } | null>(null);
@@ -59,11 +70,15 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
     setError(null);
 
     try {
-      const response = await apiClient.submitReview({
+      const payload: ReviewRequest = {
         code,
         language,
         context: context.trim() ? context.trim() : null,
-      });
+      };
+      if (reviewMode === 'multi_agent') {
+        payload.review_mode = 'multi_agent';
+      }
+      const response = await apiClient.submitReview(payload);
       setReview(response);
       setActiveSeverity('all');
       setActiveCategory('all');
@@ -118,8 +133,45 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
           </p>
         </div>
 
-        {/* Action Button */}
-        <div className="flex items-center gap-3">
+        {/* Review Mode Selector + Action Button */}
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+          <div
+            className="inline-flex rounded-lg border border-border-subtle bg-background-surface p-1"
+            role="radiogroup"
+            aria-label="Review Mode"
+          >
+            <button
+              type="button"
+              role="radio"
+              aria-checked={reviewMode === 'single'}
+              onClick={() => setReviewMode('single')}
+              disabled={loading}
+              className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                reviewMode === 'single'
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <User className="w-3.5 h-3.5" />
+              <span>Single Reviewer</span>
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={reviewMode === 'multi_agent'}
+              onClick={() => setReviewMode('multi_agent')}
+              disabled={loading}
+              className={`inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors ${
+                reviewMode === 'multi_agent'
+                  ? 'bg-indigo-600 text-white shadow-sm'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Users className="w-3.5 h-3.5" />
+              <span>Multi-Agent Review</span>
+            </button>
+          </div>
+
           <button
             onClick={() => handleReviewSubmit()}
             disabled={loading || !code.trim() || isOverSize}
@@ -128,7 +180,9 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
             {loading ? (
               <>
                 <RefreshCw className="w-4 h-4 animate-spin" />
-                <span>Analyzing Code...</span>
+                <span>
+                  {reviewMode === 'multi_agent' ? 'Running 3 Reviewers...' : 'Analyzing Code...'}
+                </span>
               </>
             ) : (
               <>
@@ -203,8 +257,27 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
             <div className="space-y-4">
               <div className="p-4 rounded-xl bg-indigo-950/20 border border-indigo-900/40 text-xs text-indigo-300 flex items-center gap-2">
                 <RefreshCw className="w-4 h-4 animate-spin text-indigo-400" />
-                <span>Executing sandboxed AST parsing, ChromaDB guideline retrieval, and LLM verification...</span>
+                <span>
+                  {reviewMode === 'multi_agent'
+                    ? 'Dispatching independent Security, Bug Detection, and Code Quality reviewers concurrently with RAG grounding...'
+                    : 'Executing sandboxed AST parsing, ChromaDB guideline retrieval, and LLM verification...'}
+                </span>
               </div>
+              {reviewMode === 'multi_agent' && (
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3" data-testid="multi-agent-loading-cards">
+                  {(['Security Reviewer', 'Bug Detection Reviewer', 'Code Quality Reviewer'] as const).map(
+                    (agentTitle) => (
+                      <div
+                        key={agentTitle}
+                        className="rounded-xl border border-border-subtle bg-background-card p-3.5 flex items-center justify-between gap-2"
+                      >
+                        <span className="text-xs font-medium text-slate-200">{agentTitle}</span>
+                        <AgentStatusBadge status="running" />
+                      </div>
+                    )
+                  )}
+                </div>
+              )}
               <ReviewSummarySkeleton />
               <FindingCardSkeleton />
               <FindingCardSkeleton />
@@ -231,44 +304,52 @@ export const WorkspacePage: React.FC<WorkspacePageProps> = ({
               {/* Summary Card */}
               <ReviewSummaryCard review={review} />
 
-              {/* Severity & Category Filter Bar */}
-              <SeverityFilter
-                counts={review.finding_counts}
-                total={review.findings.length}
-                activeSeverity={activeSeverity}
-                activeCategory={activeCategory}
-                searchQuery={searchQuery}
-                onSelectSeverity={setActiveSeverity}
-                onSelectCategory={setActiveCategory}
-                onSearchChange={setSearchQuery}
-              />
+              {review.review_mode === 'multi_agent' &&
+              review.agent_results &&
+              review.agent_results.length > 0 ? (
+                <MultiAgentResultsView review={review} />
+              ) : (
+                <>
+                  {/* Severity & Category Filter Bar */}
+                  <SeverityFilter
+                    counts={review.finding_counts}
+                    total={review.findings.length}
+                    activeSeverity={activeSeverity}
+                    activeCategory={activeCategory}
+                    searchQuery={searchQuery}
+                    onSelectSeverity={setActiveSeverity}
+                    onSelectCategory={setActiveCategory}
+                    onSearchChange={setSearchQuery}
+                  />
 
-              {/* Clean Code (0 findings total) */}
-              {review.findings.length === 0 && (
-                <div className="rounded-xl border border-emerald-900/40 bg-emerald-950/20 p-8 text-center space-y-2">
-                  <div className="w-10 h-10 rounded-full bg-emerald-900/40 border border-emerald-700/50 flex items-center justify-center mx-auto text-emerald-400">
-                    <CheckCircle2 className="w-5 h-5" />
+                  {/* Clean Code (0 findings total) */}
+                  {review.findings.length === 0 && (
+                    <div className="rounded-xl border border-emerald-900/40 bg-emerald-950/20 p-8 text-center space-y-2">
+                      <div className="w-10 h-10 rounded-full bg-emerald-900/40 border border-emerald-700/50 flex items-center justify-center mx-auto text-emerald-400">
+                        <CheckCircle2 className="w-5 h-5" />
+                      </div>
+                      <h3 className="text-sm font-semibold text-emerald-200">Clean Code Verified</h3>
+                      <p className="text-xs text-emerald-400/80 max-w-sm mx-auto">
+                        No critical vulnerabilities, bugs, or PEP 8 violations were detected in the submitted snippet.
+                      </p>
+                    </div>
+                  )}
+
+                  {/* No Findings matching active filter */}
+                  {review.findings.length > 0 && filteredFindings.length === 0 && (
+                    <div className="rounded-xl border border-border-subtle bg-background-card p-8 text-center text-xs text-slate-400">
+                      <span>No findings match the current filter or search criteria.</span>
+                    </div>
+                  )}
+
+                  {/* Findings List */}
+                  <div className="space-y-4" data-testid="findings-list">
+                    {filteredFindings.map((finding) => (
+                      <FindingCard key={finding.id} finding={finding} />
+                    ))}
                   </div>
-                  <h3 className="text-sm font-semibold text-emerald-200">Clean Code Verified</h3>
-                  <p className="text-xs text-emerald-400/80 max-w-sm mx-auto">
-                    No critical vulnerabilities, bugs, or PEP 8 violations were detected in the submitted snippet.
-                  </p>
-                </div>
+                </>
               )}
-
-              {/* No Findings matching active filter */}
-              {review.findings.length > 0 && filteredFindings.length === 0 && (
-                <div className="rounded-xl border border-border-subtle bg-background-card p-8 text-center text-xs text-slate-400">
-                  <span>No findings match the current filter or search criteria.</span>
-                </div>
-              )}
-
-              {/* Findings List */}
-              <div className="space-y-4" data-testid="findings-list">
-                {filteredFindings.map((finding) => (
-                  <FindingCard key={finding.id} finding={finding} />
-                ))}
-              </div>
             </div>
           )}
         </div>

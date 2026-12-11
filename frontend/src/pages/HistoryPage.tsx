@@ -203,6 +203,17 @@ export const HistoryPage: React.FC = () => {
                         <span className="px-1.5 py-0.2 rounded bg-slate-800 text-slate-300 border border-slate-700 font-mono text-[10px]">
                           {item.language}
                         </span>
+                        {item.review_mode === 'multi_agent' && (
+                          <span className="px-1.5 py-0.2 rounded bg-violet-950/70 text-violet-300 border border-violet-700/50 font-mono text-[10px]">
+                            Multi-Agent
+                          </span>
+                        )}
+                        <Link
+                          to={`/reviews/${item.id}`}
+                          className="text-indigo-400 hover:text-indigo-300 underline font-medium ml-1"
+                        >
+                          View Details
+                        </Link>
                       </div>
 
                       {/* Code Snippet preview */}

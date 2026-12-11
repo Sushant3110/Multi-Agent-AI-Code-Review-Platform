@@ -103,9 +103,12 @@ Both values are 1-indexed, inclusive. `end >= start`.
       "relevance_score": 0.91
     }
   ],
-  "verification_status": "unverified"
+  "verification_status": "unverified",
+  "agent": "security",
+  "contributing_agents": ["security"]
 }
 ```
+`agent` (`"security" | "bug_detection" | "code_quality" | null`) identifies the originating reviewer in `multi_agent` mode (`null` for single/static findings). `contributing_agents` lists all agents that independently flagged a merged duplicate.
 
 For a static-analysis finding:
 ```json
@@ -167,9 +170,33 @@ For a static-analysis finding:
     "low": 0,
     "info": 1
   },
-  "language": "python"
+  "language": "python",
+  "review_mode": "multi_agent",
+  "agent_statuses": {
+    "security": "completed",
+    "bug_detection": "completed",
+    "code_quality": "completed"
+  }
 }
 ```
+
+### 3.12 `AgentReviewResult` (used in `multi_agent` responses)
+```json
+{
+  "agent": "security",
+  "agent_name": "Security Reviewer",
+  "description": "Identifies SQL/command injection, hardcoded secrets, unsafe APIs, auth flaws, and insecure input/data handling.",
+  "status": "completed",
+  "summary": "Detected command injection risk.",
+  "findings": [ /* Agent-scoped Finding[] */ ],
+  "finding_count": 1,
+  "rag_context_retrieved": true,
+  "error_message": null,
+  "error_code": null,
+  "duration_ms": 1420
+}
+```
+`status` is one of `"pending" | "running" | "completed" | "failed" | "timed_out"`.
 
 ---
 
@@ -224,15 +251,17 @@ Submit Python code for review. This is the primary endpoint.
 {
   "code": "def greet(name):\n    print('Hello ' + name)\n",
   "language": "python",
-  "context": "Optional user-provided description of the code (max 500 chars)"
+  "context": "Optional user-provided description of the code (max 500 chars)",
+  "review_mode": "multi_agent"
 }
 ```
 
-| Field      | Type   | Required | Constraints                                                                                          |
-|------------|--------|----------|------------------------------------------------------------------------------------------------------|
-| `code`     | string | ✅       | 1–32 768 bytes, UTF-8                                                                                |
-| `language` | string | ✅       | Must be one of: `"python"`, `"java"`, `"javascript"`, `"typescript"`, `"c"`, `"cpp"`, `"html"`, `"css"`, `"sql"` |
-| `context`  | string | no       | Max 500 characters; passed to LLM prompt                                                             |
+| Field         | Type   | Required | Constraints                                                                                          |
+|---------------|--------|----------|------------------------------------------------------------------------------------------------------|
+| `code`        | string | ✅       | 1–32 768 bytes, UTF-8                                                                                |
+| `language`    | string | ✅       | Must be one of: `"python"`, `"java"`, `"javascript"`, `"typescript"`, `"c"`, `"cpp"`, `"html"`, `"css"`, `"sql"` |
+| `context`     | string | no       | Max 500 characters; passed to LLM prompt                                                             |
+| `review_mode` | string | no       | `"single"` (default) or `"multi_agent"` (three independent concurrent Gemini reviewers)              |
 
 **Response 200:**
 ```json
@@ -241,9 +270,13 @@ Submit Python code for review. This is the primary endpoint.
   "submitted_at": "2026-10-30T06:21:00Z",
   "code_hash": "e3b0c44298fc1c149afb...",
   "language": "python",
-  "summary": "The code has one high-severity security issue and two style issues.",
+  "review_mode": "multi_agent",
+  "summary": "Multi-agent python review completed across 3/3 reviewers...",
   "findings": [ /* List[Finding] sorted critical→info */ ],
-  "static_analysis_ran": true,
+  "agent_results": [ /* List[AgentReviewResult] (empty in single mode) */ ],
+  "partial_failure": false,
+  "deduplicated_count": 0,
+  "static_analysis_ran": false,
   "rag_context_retrieved": true,
   "finding_counts": {
     "critical": 0,
@@ -356,6 +389,9 @@ export type Severity = 'critical' | 'high' | 'medium' | 'low' | 'info';
 export type Category = 'security' | 'correctness' | 'performance' | 'maintainability' | 'style' | 'documentation';
 export type FindingSource = 'llm' | 'ruff' | 'bandit';
 export type VerificationStatus = 'deterministic' | 'unverified';
+export type ReviewMode = 'single' | 'multi_agent';
+export type AgentRole = 'security' | 'bug_detection' | 'code_quality';
+export type AgentExecutionStatus = 'pending' | 'running' | 'completed' | 'failed' | 'timed_out';
 
 export interface LineRange { start: number; end: number; }
 export interface Patch { original: string; suggested: string; }
@@ -374,9 +410,25 @@ export interface Finding {
   patch: Patch | null;
   citations: Citation[];
   verification_status: VerificationStatus;
+  agent?: AgentRole | null;
+  contributing_agents?: AgentRole[];
 }
 
-export interface ReviewRequest { code: string; language: 'python'; context?: string; }
+export interface AgentReviewResult {
+  agent: AgentRole;
+  agent_name: string;
+  description: string;
+  status: AgentExecutionStatus;
+  summary: string;
+  findings: Finding[];
+  finding_count: number;
+  rag_context_retrieved: boolean;
+  error_message?: string | null;
+  error_code?: string | null;
+  duration_ms?: number | null;
+}
+
+export interface ReviewRequest { code: string; language: SupportedLanguage; context?: string | null; review_mode?: ReviewMode; }
 export interface FindingCounts { critical: number; high: number; medium: number; low: number; info: number; }
 
 export interface ReviewResponse {
@@ -384,8 +436,12 @@ export interface ReviewResponse {
   submitted_at: string;
   code_hash: string;
   language: string;
+  review_mode?: ReviewMode;
   summary: string;
   findings: Finding[];
+  agent_results?: AgentReviewResult[];
+  partial_failure?: boolean;
+  deduplicated_count?: number;
   static_analysis_ran: boolean;
   rag_context_retrieved: boolean;
   finding_counts: FindingCounts;
@@ -397,6 +453,8 @@ export interface ReviewSummary {
   code_snippet: string;
   finding_counts: FindingCounts;
   language: string;
+  review_mode?: ReviewMode;
+  agent_statuses?: Record<string, AgentExecutionStatus>;
 }
 
 export interface PaginatedResponse<T> {

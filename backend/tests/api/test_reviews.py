@@ -305,10 +305,18 @@ class TestReviewRetrieval:
         assert data.get("code") == "VALIDATION_ERROR"
         assert "not a valid UUID" in data.get("detail", "")
 
-    def test_valid_uuid_returns_503_until_phase5(self, client):
+    def test_unknown_valid_uuid_returns_404(self, client):
+        valid_uuid = "3fa85f64-5717-4562-b3fc-2c963f66afa6"
+        response = client.get(f"/api/v1/reviews/{valid_uuid}")
+        assert response.status_code == 404
+        data = response.json()
+        assert data.get("code") == "REVIEW_NOT_FOUND"
+
+    def test_valid_uuid_returns_503_when_mongo_unavailable(self, client, test_app):
+        test_app.state.mongo_db = None
         valid_uuid = "3fa85f64-5717-4562-b3fc-2c963f66afa6"
         response = client.get(f"/api/v1/reviews/{valid_uuid}")
         assert response.status_code == 503
         data = response.json()
         assert data.get("code") == "SERVICE_UNAVAILABLE"
-        assert "persistence is not yet implemented" in data.get("detail", "").lower()
+        assert "mongodb" in data.get("detail", "").lower()

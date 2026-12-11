@@ -1,7 +1,7 @@
 import React from 'react';
 import { Terminal, AlignLeft, ShieldAlert } from 'lucide-react';
 import type { Finding } from '../../types/review';
-import { CategoryBadge, SeverityBadge, SourceBadge, VerificationBadge } from '../ui/Badge';
+import { CategoryBadge, SeverityBadge, SourceBadge, VerificationBadge, AgentBadge } from '../ui/Badge';
 import { PatchDiff } from './PatchDiff';
 import { CitationBadge } from './CitationBadge';
 
@@ -28,6 +28,12 @@ export const FindingCard: React.FC<FindingCardProps> = ({
             <SeverityBadge severity={finding.severity} />
             <CategoryBadge category={finding.category} />
             <SourceBadge source={finding.source} ruleId={finding.rule_id} />
+            {finding.agent && (
+              <AgentBadge
+                agent={finding.agent}
+                contributingAgents={finding.contributing_agents}
+              />
+            )}
             <VerificationBadge status={finding.verification_status} />
           </div>
 
